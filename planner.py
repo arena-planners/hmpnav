@@ -13,7 +13,7 @@ start) and its constant-velocity (CV) predictor, and feeds them from arena featu
 Only METHOD=cv is available (the paper's CV baseline). HST needs RGB-D skeletons and CoHAN 2.0 a
 separate ROS stack, neither exists in arena.
 
-Env knobs (all optional): HMPNAV_PROFILE (arena | upstream, see _PROFILES), HMPNAV_SAMPLES (2000), HMPNAV_DEVICE (cpu), HMPNAV_THREADS (2),
+Env knobs (all optional): HMPNAV_PROFILE (upstream | arena, see _PROFILES), HMPNAV_SAMPLES (2000), HMPNAV_DEVICE (cpu), HMPNAV_THREADS (2),
 HMPNAV_RATE_HZ (manifest rate_hz; set it if robot.mobile.rate overrides the tick),
 HMPNAV_NO_SCAN=1 (drop the laser static cost, upstream-with-no-map behaviour).
 """
@@ -28,23 +28,21 @@ import numpy as np
 import torch
 import yaml
 
-from hmpnav_core import CVPredictor, HMPNavMPPI, Limits
+from hmpnav_core import DT, HORIZON, CVPredictor, HMPNavMPPI
 
 _HERE = pathlib.Path(__file__).parent
 
-# Jackal caps/mobile.yaml: velocity_limits linear [-0.5, 0.5], angular [-1.5, 1.5], radius 0.267.
-_V_MAX = 0.5
-_W_MAX = 1.5
-_ROBOT_RADIUS = 0.267
+_ROBOT_RADIUS = 0.267  # Jackal
+_PED_MARGIN = 2.8  # pedestrians up to this far beyond the reach of the rollouts count
 _PED_SCAN_EXCLUDE = 0.45  # scan returns this close to a tracked pedestrian belong to that person
 _SCAN_KEEP = 180  # beams kept for the static grid (every n-th of the canonical scan)
 
-# (Q_obs scale, sigma scale) on the pedestrian cost. "upstream" is HMPNav's controller_config.py
-# verbatim (sigma 0.3/0.3/0.6 m, Q_OBS 1e4); with a 0.5 m/s Jackal and non-reactive pedestrians it
-# barely deviates and touches people in most offline crossing runs. "arena" (default) widens the
-# Gaussians to the Jackal + pedestrian contact distance (~0.57 m) and restores the obstacle/goal
-# balance at the higher speed. Individual knobs: HMPNAV_Q_OBS_SCALE, HMPNAV_SIGMA_SCALE.
-_PROFILES = {"arena": ("10.0", "2.0"), "upstream": ("1.0", "1.0")}
+# (Q_obs scale, sigma scale) on the pedestrian cost. "upstream" (default) is HMPNav's
+# controller_config.py verbatim (sigma 0.3/0.3/0.6 m, Q_OBS 1e4); it barely deviates and touches
+# non-reactive pedestrians in most offline crossing runs. "arena" widens the Gaussians to the
+# Jackal + pedestrian contact distance (~0.57 m) and weighs them 10 times as much.
+# Individual knobs: HMPNAV_Q_OBS_SCALE, HMPNAV_SIGMA_SCALE.
+_PROFILES = {"upstream": ("1.0", "1.0"), "arena": ("10.0", "2.0")}
 
 
 def _manifest_rate() -> float:
@@ -58,13 +56,12 @@ def _manifest_rate() -> float:
 class _Runner:
     def __init__(self) -> None:
         torch.set_num_threads(int(os.environ.get("HMPNAV_THREADS", "2")))
-        profile = _PROFILES[os.environ.get("HMPNAV_PROFILE", "arena")]
+        profile = _PROFILES[os.environ.get("HMPNAV_PROFILE", "upstream")]
         device = os.environ.get("HMPNAV_DEVICE", "cpu")
         if device.startswith("cuda") and not torch.cuda.is_available():
             device = "cpu"
         self.mppi = HMPNavMPPI(
             num_samples=int(os.environ.get("HMPNAV_SAMPLES", "2000")),
-            limits=Limits(v_max=_V_MAX, w_max=_W_MAX),
             device=device,
             robot_radius=_ROBOT_RADIUS,
             q_obs_scale=float(os.environ.get("HMPNAV_Q_OBS_SCALE", profile[0])),
@@ -72,6 +69,7 @@ class _Runner:
         )
         rate = float(os.environ.get("HMPNAV_RATE_HZ", _manifest_rate()))
         self.cv = CVPredictor(tick_dt=1.0 / rate)
+        self.ped_reach = self.mppi.lim.v_max * DT * HORIZON + _PED_MARGIN
         self.use_scan = os.environ.get("HMPNAV_NO_SCAN", "0") != "1"
 
     def reset(self, episode_id: str | None) -> None:
@@ -132,7 +130,7 @@ def step(features: dict) -> list[float]:
     preds = runner.cv.update(peds)  # (13, H, 2), index 0 = now
     # Pedestrians that cannot reach the rollouts inside the horizon only cost time.
     if peds.shape[0]:
-        near = np.linalg.norm(preds - pose[None, None, :2], axis=2).min(axis=0) < 5.0
+        near = np.linalg.norm(preds - pose[None, None, :2], axis=2).min(axis=0) < runner.ped_reach
         preds = preds[:, near]
 
     pts = None

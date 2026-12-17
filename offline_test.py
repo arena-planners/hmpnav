@@ -3,7 +3,7 @@
 Robot at (30, 40) facing +x, goal (44, 40). The goal_pose fed to step() is a 2 m lookahead on the
 straight-line plan (what SubgoalGenerator produces in arena). Pedestrians walk straight lines at
 constant speed and ignore the robot; they are timed to cross the robot's straight path when a
-0.5 m/s robot would be there. The laser scan is ray-cast (640 beams, 12 m, canonical layout)
+robot at V_SENT would be there. The laser scan is ray-cast (640 beams, 12 m, canonical layout)
 against walls and pedestrian discs. The robot is a unicycle with Jackal accel limits.
 
 Usage: CUDA_VISIBLE_DEVICES= python offline_test.py [max_steps] [n_seeds]
@@ -21,6 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import planner  # noqa: E402
+from hmpnav_core import V_SENT  # noqa: E402
 
 DT = 0.1
 ROBOT_R = 0.267
@@ -35,7 +36,7 @@ def crossing_peds(n: int, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:
     xs = np.linspace(33.0, 42.5, n) if n else []
     for i, x in enumerate(xs):
         speed = rng.uniform(0.6, 1.2)
-        t_arrive = (x - START[0]) / 0.5 + rng.uniform(-1.0, 1.0)
+        t_arrive = (x - START[0]) / V_SENT + rng.uniform(-1.0, 1.0)
         side = 1.0 if i % 2 == 0 else -1.0
         p0 = np.array([x + rng.uniform(-0.5, 0.5), 40.0 - side * speed * t_arrive])
         peds.append((p0, np.array([0.0, side * speed])))
@@ -108,9 +109,7 @@ def run(name, peds, walls, max_steps):
         t0 = time.perf_counter()
         cmd_v, cmd_w = planner.step(feats)
         times.append(time.perf_counter() - t0)
-        # Jackal: |v|<=0.5, |w|<=1.5, accel 2.5 m/s^2, 3.2 rad/s^2
-        cmd_v = float(np.clip(cmd_v, -0.5, 0.5))
-        cmd_w = float(np.clip(cmd_w, -1.5, 1.5))
+        # Jackal accel 2.5 m/s^2, 3.2 rad/s^2
         v += float(np.clip(cmd_v - v, -2.5 * DT, 2.5 * DT))
         w += float(np.clip(cmd_w - w, -3.2 * DT, 3.2 * DT))
         pose[0] += v * math.cos(pose[2]) * DT
@@ -139,7 +138,7 @@ def run(name, peds, walls, max_steps):
 
 
 def main():
-    max_steps = int(sys.argv[1]) if len(sys.argv) > 1 else 400
+    max_steps = int(sys.argv[1]) if len(sys.argv) > 1 else 700
     n_seeds = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     corridor = [((28, 38.5), (46, 38.5)), ((28, 41.5), (46, 41.5))]
     head_on = [(np.array([45.0, 40.3]), np.array([-0.9, 0.0])), (np.array([48.0, 39.6]), np.array([-1.1, 0.0]))]

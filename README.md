@@ -8,7 +8,7 @@ Arena wrapper for **HMPNav**, MPPI over a unicycle model with constant-velocity 
 arena launch robot.mobile:=drl robot.mobile.planner:=hmpnav
 ```
 
-Requires a global plan. Defaults to `nav2/navfn`. Velocity limits and radius are the Jackal's.
+Requires a global plan. Defaults to `nav2/navfn`. Runs at the speeds of the HMPNav authors, not at the robot's limit: it plans with up to 1.0 m/s and 1.0 rad/s, sends at most 0.3 m/s, and turns toward a new goal at up to 1.5 rad/s. A robot with lower `velocity_limits` is held to them. The pedestrian cost is the authors' too. The radius is the Jackal's.
 
 ## Files
 

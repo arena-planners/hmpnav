@@ -9,8 +9,6 @@ Upstream sources this mirrors (commit 8b23db2):
                         here in ~40 lines so the planner venv needs only torch + numpy.
 
 Deliberate deviations from upstream, all for the arena setting:
-  * control box is the Jackal's (v in [0, V_MAX], omega in [-W_MAX, W_MAX]) instead of the
-    Stretch's ([0,1] x [-1,1], then v clipped to 0.3 on publish).
   * static obstacles come from the robot's laser scan, rasterised into a robot-centred
     inflated occupancy grid, instead of hard-coded lab polygons (STATIC_OBS / workstations).
     A rollout state inside the grid costs like a workstation hit upstream (1000 * 1000).
@@ -18,8 +16,8 @@ Deliberate deviations from upstream, all for the arena setting:
     instead of averaged over agents; identical for the paper's 2-person study, but does
     not dilute the nearest person's cost in crowds of 10-20.
   * the nominal sequence starts at zeros (pytorch_mppi draws it from the noise dist).
-  * q_obs_scale / sigma_scale (default 1 = upstream) scale Q_OBS and SIGMA_{H,S,R}; the arena
-    adapter defaults to 10 / 2 (see planner.py _PROFILES).
+  * q_obs_scale / sigma_scale (default 1 = upstream) scale Q_OBS and SIGMA_{H,S,R} (see
+    planner.py _PROFILES).
 """
 
 from __future__ import annotations
@@ -51,6 +49,9 @@ TURN_DONE = math.pi / 64  # node.py turning_to_center exit threshold
 TURN_SLOW_BAND = math.pi / 6
 TURN_W_FAST = 1.5
 TURN_W_SLOW = 0.2
+V_MAX = 1.0  # node.py: control box [0, 1] x [-1, 1]
+W_MAX = 1.0
+V_SENT = 0.3  # node.py: min(x, 0.3) on publish
 
 # cv.py set_params(): normalised weights
 Q_GOAL_N = Q_GOAL / (2.0 / PREDICTION_HORIZON) ** 2
@@ -60,8 +61,11 @@ COLLISION_STATE_COST = 1000.0 * 1000.0  # terminal_cost: 1000 * cc, cc = 1000 pe
 
 @dataclass
 class Limits:
-    v_max: float = 0.5
-    w_max: float = 1.5
+    """The sampled control box and the fastest v command() returns."""
+
+    v_max: float = V_MAX
+    w_max: float = W_MAX
+    v_sent: float = V_SENT
 
 
 def normalize_angle(theta: torch.Tensor) -> torch.Tensor:
@@ -278,7 +282,7 @@ class HMPNavMPPI:
                 self.turning = False
             else:
                 w = TURN_W_SLOW if abs(delta) < TURN_SLOW_BAND else TURN_W_FAST
-                return 0.0, float(math.copysign(min(w, self.lim.w_max), delta))
+                return 0.0, math.copysign(w, delta)
 
         grid_np = occ_np = None
         if obstacle_points is not None:
@@ -314,6 +318,6 @@ class HMPNavMPPI:
         action = self.U[0].clone()
         self.u_init = action  # node.py: self.mppi.u_init = action
         self.last_states, self.last_cost = S, cost
-        v = float(min(max(action[0].item(), 0.0), self.lim.v_max))
+        v = float(min(max(action[0].item(), 0.0), self.lim.v_sent))
         w_ = float(min(max(action[1].item(), -self.lim.w_max), self.lim.w_max))
         return v, w_
